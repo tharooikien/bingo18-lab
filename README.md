@@ -1,12 +1,16 @@
-# Bingo18 LAB 11.3
+# Bingo18 LAB 11.5
 
-Ứng dụng web tiếng Việt để lưu lịch sử Bingo18 và phân tích kết quả xổ số miền Trung (XSMT) theo đài. Phiên bản 11.3 là phiên bản trong mã nguồn. Để xác định bản đang chạy trên Render, đối chiếu commit của lần triển khai thành công với mã nguồn trên GitHub.
+Ứng dụng web tiếng Việt để lưu lịch sử Bingo18 và phân tích kết quả xổ số miền Trung (XSMT) theo đài. Phiên bản 11.5 là phiên bản trong mã nguồn. Để xác định bản đang chạy trên Render, đối chiếu commit của lần triển khai thành công với mã nguồn trên GitHub.
 
 ## Chức năng
 
 - **Bingo18.** Đồng bộ kết quả, xem kho lịch sử và thống kê, khóa gợi ý khi đủ điều kiện và đối chiếu với kết quả. Kho riêng của người dùng nằm trong IndexedDB của trình duyệt. Dùng JSON để sao lưu và khôi phục cả lịch sử lẫn gợi ý đã khóa. Có thể xuất Excel (.xlsx), xuất từng bảng ra CSV hoặc nhập CSV lịch sử.
 - **Xổ số miền Trung.** Chọn một trong 14 đài và giới hạn 7, 14, 30 hoặc tất cả kỳ đã đọc. Giao diện hiển thị số kỳ thực có, giải Tám, giải Đặc biệt và tối đa 10 cặp hai số cuối giải Đặc biệt xuất hiện nhiều nhất trong mẫu. Kết quả giữ số 0 đầu, chẳng hạn `03`.
 - **Thống kê chữ số.** Bốn bảng đếm riêng hàng chục và hàng đơn vị của giải Tám và hai số cuối giải Đặc biệt. Khi có dữ liệu, mỗi bảng hiển thị đủ các chữ số 0–9. Với chữ số xuất hiện `c` lần trong `n` kỳ, tỷ lệ tham khảo là `(c + 5) / (n + 50)`. Đây là ước lượng làm mượt từ mẫu lịch sử. Mốc 10% cho một chữ số ở một vị trí và 1% cho một cặp dựa trên giả định 100 cặp đồng khả năng. Xếp hạng lịch sử chưa được kiểm định để dự báo kỳ sau.
+- **Đối chiếu gợi ý đã khóa.** Bảng tỉ lệ chính xác lấy những kỳ vừa có gợi ý đã khóa vừa có kết quả thật, so với mốc ngẫu nhiên tính từ 216 bộ có thứ tự. Bảng có khoảng Wilson 95% cho hai tỉ lệ và khoảng xấp xỉ cho số trùng trung bình. Mẫu dưới 30 kỳ ghi rõ chưa đủ mẫu; vượt mốc ngẫu nhiên chưa chứng minh hiệu quả dự báo.
+- **Xuất dữ liệu.** Excel gồm bốn trang `Lich su`, `Thong ke`, `Doi chieu`, `Ty le`; CSV có thêm lựa chọn tỉ lệ chính xác. Các ô tỉ lệ trong Excel là số và mang định dạng phần trăm.
+
+Kho gợi ý chung giữa các thiết bị **chưa bật**. Gợi ý khóa vẫn nằm trong IndexedDB của từng thiết bị và có thể sao lưu JSON. Bản vá đề xuất SQLite trong thư mục ứng dụng không đáp ứng lưu trữ bền vững trên Render Free, vì dữ liệu mất khi dịch vụ ngủ hoặc khởi động lại. Khi có cơ sở dữ liệu ngoài, cần tích hợp việc lưu ngay trong bước cấp biên nhận `/api/checkpoint` và kiểm tra nguồn gốc biên nhận, thay vì nhận một biên nhận tự khai báo qua API công khai.
 
 ## Triển khai trên Render Free
 
@@ -47,7 +51,7 @@ curl -sS "$BASE_URL/api/xsmt"
 1. Mở URL **HTTPS** của dịch vụ bằng **Safari**, chọn **Chia sẻ → Thêm vào Màn hình chính → Thêm**. Mở ứng dụng từ biểu tượng mới khi còn mạng.
 2. Trong **Hướng dẫn**, chờ thông báo đã lưu giao diện. Sau đó có thể mở lại ứng dụng, xem kho Bingo18 trên thiết bị và xuất dữ liệu khi mất mạng. Đọc kết quả mới và xác nhận khóa gợi ý cần kết nối máy chủ.
 3. Sau một lần triển khai mới, mở ứng dụng khi có mạng. Khi nút **Cập nhật ứng dụng** xuất hiện trong **Hướng dẫn**, nhấn để kích hoạt bản đang chờ. Trang đang do service worker cũ quản lý sẽ tải lại khi bản mới tiếp quản.
-4. Để kiểm tra kỹ thuật, mở đường dẫn `/sw.js` trên dịch vụ và tìm `bingo18-shell-11.3`. Đây là tên bộ đệm giao diện trong bản 11.3. Khi kích hoạt, service worker xóa các bộ đệm giao diện cũ có tiền tố `bingo18-shell-`. Các phản hồi `/api/*` và `/healthz` đi qua mạng. Sao lưu JSON trong **Kho lịch sử** trước khi đổi thiết bị, đổi tên miền hoặc xóa dữ liệu trang.
+4. Để kiểm tra kỹ thuật, mở đường dẫn `/sw.js` trên dịch vụ và tìm `bingo18-shell-11.5`. Đây là tên bộ đệm giao diện trong bản 11.5. Khi kích hoạt, service worker xóa các bộ đệm giao diện cũ có tiền tố `bingo18-shell-`. Các phản hồi `/api/*` và `/healthz` đi qua mạng. Sao lưu JSON trong **Kho lịch sử** trước khi đổi thiết bị, đổi tên miền hoặc xóa dữ liệu trang.
 
 ## Giới hạn thu thập
 

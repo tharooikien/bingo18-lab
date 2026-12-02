@@ -61,6 +61,43 @@ const Lab10={
   const matched=this.matching(receipt.nums,actual.nums),total=receipt.sum===actual.sum;
   return {state:'compared',actual,matched,total,combo:matched===3,label:(total?'Trùng tổng':'Khác tổng')+' · trùng '+matched+'/3 số (không xét thứ tự)'};
  },
+ baseline(){
+  if(this._base)return this._base;
+  const ways={};
+  for(let a=1;a<=6;a++)for(let b=1;b<=6;b++)for(let c=1;c<=6;c++)ways[a+b+c]=(ways[a+b+c]||0)+1;
+  let pSum=0;for(const k in ways){const p=ways[k]/216;pSum+=p*p;}
+  const mult=new Map();
+  for(let a=1;a<=6;a++)for(let b=1;b<=6;b++)for(let c=1;c<=6;c++){const key=[a,b,c].sort().join(',');mult.set(key,(mult.get(key)||0)+1);}
+  let pCombo=0;for(const w of mult.values()){const p=w/216;pCombo+=p*p;}
+  const tail=k=>{let s=0;for(let i=k;i<=3;i++){const comb=i===1?3:i===2?3:1;s+=comb*Math.pow(1/6,i)*Math.pow(5/6,3-i);}return s;};
+  let mean=0;for(let k=1;k<=3;k++)mean+=6*tail(k)*tail(k);
+  this._base={sum:pSum*100,combo:pCombo*100,match:mean};
+  return this._base;
+ },
+ wilson(k,n){if(!n)return [null,null];const z=1.96,p=k/n,d=1+z*z/n,c=p+z*z/(2*n),m=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n));return [Math.max(0,(c-m)/d)*100,Math.min(1,(c+m)/d)*100];},
+ accuracy(rows,receipts){
+  const done=receipts.map(r=>this.outcome(r,rows)).filter(o=>o.state==='compared');
+  const n=done.length,total=done.filter(o=>o.total).length,combo=done.filter(o=>o.combo).length,matched=done.reduce((s,o)=>s+(o.matched||0),0);
+  const mean=n?matched/n:0,sd=n>1?Math.sqrt(done.reduce((s,o)=>s+Math.pow((o.matched||0)-mean,2),0)/(n-1)):0,se=n?sd/Math.sqrt(n):0;
+  return {n,total,combo,matched,mean,base:this.baseline(),enough:n>=30,pTotal:n?total/n*100:0,pCombo:n?combo/n*100:0,ciTotal:this.wilson(total,n),ciCombo:this.wilson(combo,n),ciMatch:n>1?[Math.max(0,mean-1.96*se),Math.min(3,mean+1.96*se)]:[null,null]};
+ },
+ renderAccuracy(rows,receipts){
+  const tb=document.getElementById('accuracyRows');if(!tb)return;
+  const a=this.accuracy(rows,receipts),st=document.getElementById('accuracyStatus');
+  const pct=v=>v.toFixed(2).replace('.',',')+'%';
+  const delta=(v,b)=>(v-b>=0?'+':'')+(v-b).toFixed(2).replace('.',',')+' điểm %';
+  const ci=c=>c&&c[0]!=null?`${c[0].toFixed(2).replace('.',',')}% – ${c[1].toFixed(2).replace('.',',')}%`:'—';
+  if(st)st.textContent=a.enough
+   ?`Đã đối chiếu ${a.n} kỳ. So sánh chênh lệch với mốc ngẫu nhiên và đọc khoảng tin cậy 95%; 30 kỳ không tự chứng minh khả năng dự báo.`
+   :`Chưa đủ mẫu: mới ${a.n}/30 kỳ đã đối chiếu — các tỉ lệ dưới đây chỉ để tham khảo, chưa kết luận được gì.`;
+  const rowsOut=[
+   ['Số kỳ đã đối chiếu',String(a.n),'—','—','—'],
+   ['% trùng tổng',a.n?pct(a.pTotal):'—',pct(a.base.sum),a.n?delta(a.pTotal,a.base.sum):'—',ci(a.ciTotal)],
+   ['% trùng đủ bộ 3 số (không xét thứ tự)',a.n?pct(a.pCombo):'—',pct(a.base.combo),a.n?delta(a.pCombo,a.base.combo):'—',ci(a.ciCombo)],
+   ['Trung bình số trùng / 3 số',a.n?a.mean.toFixed(2).replace('.',','):'—',a.base.match.toFixed(2).replace('.',','),a.n?((a.mean-a.base.match>=0?'+':'')+(a.mean-a.base.match).toFixed(2).replace('.',',')+' số'):'—',a.ciMatch[0]!=null?`${a.ciMatch[0].toFixed(2).replace('.',',')} – ${a.ciMatch[1].toFixed(2).replace('.',',')} số`:'—']
+  ];
+  tb.innerHTML=rowsOut.map(r=>`<tr><td>${esc(r[0])}</td><td><b>${esc(r[1])}</b>${!a.enough?'<small style="display:block">chưa đủ mẫu</small>':''}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td></tr>`).join('');
+ },
  showError(message){this.message=message;const el=document.getElementById('archiveMessage');if(el){el.textContent=message;el.className='warning';}},
  async boot(){
   try{
@@ -126,7 +163,7 @@ const Lab10={
   const n=current.length,gaps=this.gaps(current),feed=this.feed,sourceAt=feed?.fetched_at;
   const age=sourceAt?Math.max(0,(Date.now()-Date.parse(sourceAt))/60000):null;
   el.textContent=(this.storageError?'Lần lưu mới thất bại — giữ nguyên kho cũ':this.persistent?'Đang lưu lâu dài trên trình duyệt này':'Chưa có lưu lâu dài')+` · ${n} kỳ · ${this.receipts.length} gợi ý khóa. `+(n?`Phạm vi #${current[n-1].id} → #${current[0].id}.`:'Chưa có lịch sử.');
-  document.getElementById('archiveRetention').textContent='Dữ liệu còn sau khi tải lại trang hoặc Render khởi động lại; không tự đồng bộ giữa thiết bị. '+(this.retentionGranted?'Trình duyệt đã cấp bảo vệ lưu trữ.':'Trình duyệt có thể thu hồi bộ nhớ khi thiếu dung lượng. ')+ 'Xóa dữ liệu trang web hoặc dùng chế độ riêng tư có thể mất kho; nên sao lưu định kỳ. Chỉ tích lũy các kỳ ứng dụng đã tải, không tự lấp kỳ thiếu khi đóng app.';
+  document.getElementById('archiveRetention').textContent='Dữ liệu còn sau khi tải lại trang hoặc Render khởi động lại; kho chung trên máy chủ đang chờ cấu hình lưu trữ bền vững. '+(this.retentionGranted?'Trình duyệt đã cấp bảo vệ lưu trữ.':'Trình duyệt có thể thu hồi bộ nhớ khi thiếu dung lượng. ')+ 'Xóa dữ liệu trang web hoặc dùng chế độ riêng tư có thể mất kho; nên sao lưu định kỳ. Chỉ tích lũy các kỳ ứng dụng đã tải, không tự lấp kỳ thiếu khi đóng app.';
   document.getElementById('integritySummary').textContent=`${gaps.count} kỳ chưa có trong phạm vi lưu · ${this.issues.length} mâu thuẫn cần kiểm tra. `+(this.lastMerge?`Lần nhập gần nhất: +${this.lastMerge.added} mới; ${this.lastMerge.duplicates} trùng được bỏ; ${this.lastMerge.invalid} không hợp lệ.`:'');
   document.getElementById('missingRanges').textContent=gaps.count?'Các khoảng thiếu (tối đa 8): '+gaps.ranges.join(', ')+'. Không tạo kết quả giả để lấp.':'Không thấy khoảng trống giữa các mã kỳ đã lưu. Không chứng minh đã có toàn bộ lịch sử.';
   const checks=feed?.source_checks;
@@ -135,7 +172,7 @@ const Lab10={
   document.getElementById('issueRows').innerHTML=this.issues.slice(-20).reverse().map(i=>`<tr><td>#${esc(i.draw_id)}</td><td>${esc(i.old.nums.join('–'))}</td><td>${esc(i.incoming.nums.join('–'))}</td><td>Giữ nguyên bản đã lưu</td></tr>`).join('')||'<tr><td colspan="4">Chưa phát hiện mâu thuẫn trong kho thiết bị.</td></tr>';
   document.getElementById('archiveRows').innerHTML=current.slice(0,Number(document.getElementById('archiveLimit').value)).map(r=>`<tr><td>#${esc(r.id)}</td><td>${esc(r.date)}</td><td>${r.nums.join(' – ')}</td><td>${r.sum}</td><td>${r.imported?'Sao lưu':'Nguồn đã tải'}</td></tr>`).join('')||'<tr><td colspan="5">Chưa có dữ liệu.</td></tr>';
   const evaluated=this.receipts.map(r=>({r,o:this.outcome(r,current)})),done=evaluated.filter(x=>x.o.state==='compared');
-  document.getElementById('reviewSummary').textContent=`${this.receipts.length} gợi ý khóa · ${done.length} đã có kết quả · ${evaluated.filter(x=>x.o.state==='pending').length} đang chờ/thiếu · ${done.filter(x=>x.o.total).length} trùng tổng · ${done.filter(x=>x.o.combo).length} trùng đủ bộ số (không xét thứ tự). Các đối chiếu đều chưa xác minh giờ quay; không tính là thành tích dự báo đã kiểm chứng.`;
+  document.getElementById('reviewSummary').textContent=`${this.receipts.length} gợi ý khóa · ${done.length} đã có kết quả · ${evaluated.filter(x=>x.o.state==='pending').length} đang chờ/thiếu · ${done.filter(x=>x.o.total).length} trùng tổng · ${done.filter(x=>x.o.combo).length} trùng đủ bộ số (không xét thứ tự). Các đối chiếu đều chưa xác minh giờ quay; không tính là thành tích dự báo đã kiểm chứng. Kho chung trên máy chủ đang chờ cấu hình lưu trữ bền vững.`;
   document.getElementById('reviewRows').innerHTML=evaluated.slice(0,100).map(({r,o})=>`<tr><td>#${esc(r.target_id)}<small style="display:block">${esc(new Date(r.saved_at).toLocaleString('vi-VN'))}</small></td><td>${r.nums.join('–')}<small style="display:block">Tổng ${r.sum}</small></td><td>${o.actual?o.actual.nums.join('–')+' · '+o.actual.sum:'—'}</td><td>${esc(o.label)}<small style="display:block">${r.imported?'Từ sao lưu · ':''}Chưa xác minh giờ quay</small></td></tr>`).join('')||'<tr><td colspan="4">Chưa lưu gợi ý. Tạo gợi ý rồi nhấn Lưu và khóa.</td></tr>';
   const lock=document.getElementById('lockSuggestion'),target=feed?.pending_id,locked=this.receipts.find(r=>r.target_id===target),already=!!locked;
   lock.disabled=this.busy||!!this.storageError||!this.persistent||!this.candidate||!this.candidate.base_id||!feed||feed.status!=='ok'||!target||already;
@@ -143,5 +180,6 @@ const Lab10={
   lock.textContent=this.busy?'Đang lưu…':already?'Đã khóa kỳ #'+target:'Lưu và khóa gợi ý';
   document.getElementById('lockHint').textContent=(locked?'Gợi ý đã khóa cho #'+target+': '+locked.nums.join(' – ')+' · Tổng '+locked.sum+'. Gợi ý ngẫu nhiên đang xem không thay đổi bản đã khóa. ':target?'Kỳ nguồn đang chờ: #'+target+'. Mỗi thiết bị chỉ khóa một gợi ý cho mỗi kỳ. ':'Chưa xác định kỳ đang chờ từ nguồn; tạm chưa thể khóa gợi ý. ')+'Chưa xác minh lưu trước giờ quay thực tế.'+(this.message?' '+this.message:'');
   document.getElementById('backupArchive').disabled=!this.persistent;
+  this.renderAccuracy(current,this.receipts);
  }
 };
