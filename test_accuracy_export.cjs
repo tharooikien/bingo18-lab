@@ -10,6 +10,7 @@ const ways={};
 for(let a=1;a<=6;a++)for(let b=1;b<=6;b++)for(let c=1;c<=6;c++)ways[a+b+c]=(ways[a+b+c]||0)+1;
 const context={Blob,TextEncoder,document:{getElementById:id=>elements[id]},esc:x=>String(x),T:Array.from({length:16},(_,i)=>i+3),ways,type:()=>''};
 vm.createContext(context);
+vm.runInContext(fs.readFileSync(path.join(dir,'stats.js'),'utf8')+';this.Stats=Stats',context);
 vm.runInContext(fs.readFileSync(path.join(dir,'lab10.js'),'utf8')+';this.lab=Lab10',context);
 vm.runInContext(fs.readFileSync(path.join(dir,'exports.js'),'utf8')+';this.exports=Export11',context);
 const lab=context.lab, exporter=context.exports;
@@ -26,7 +27,10 @@ const receipts=[{target_id:'1234568',base_id:'1234567',nums:[1,1,2],sum:4,saved_
  {target_id:'1234570',base_id:'1234569',nums:[4,5,6],sum:15,saved_at:'2026-12-01T00:02:00Z'}];
 const a=lab.accuracy(draws,receipts);
 assert.equal(a.n,2);assert.equal(a.total,1);assert.equal(a.combo,1);assert.equal(a.mean,2.5);
-assert.ok(a.ciTotal[0]<50&&a.ciTotal[1]>50);
+assert.equal(a.ciMethod,'Clopper–Pearson chính xác / Student-t');
+// Exact Clopper-Pearson 95% CI for 1/2 is [1.2579%, 98.7421%].
+assert.ok(Math.abs(a.ciTotal[0]-1.2579117096094933)<1e-7);
+assert.ok(Math.abs(a.ciTotal[1]-98.74208829039051)<1e-7);
 assert.equal(lab.accuracy(draws,[]).n,0);
 // Index cache updates when the array reference is mutated at the head.
 assert.equal(lab.outcome(receipts[0],draws).state,'compared');

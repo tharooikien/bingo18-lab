@@ -1,6 +1,12 @@
-# Bingo18 LAB 12.0
+# Bingo18 LAB 12.1
 
 Ứng dụng web tiếng Việt để lưu lịch sử Bingo18, kiểm định tính ngẫu nhiên của mẫu đã ghi nhận và phân tích kết quả xổ số miền Trung (XSMT) theo đài.
+
+## Điểm mới ở phiên bản 12.1
+
+- **Độ chính xác số học cao cho mẫu nhỏ (`stats.js`, `lab10.js`).** Thay thế khoảng tin cậy xấp xỉ bằng **Clopper–Pearson chính xác** (nghịch đảo hàm beta không đầy đủ `regBeta`) cho tỉ lệ nhị thức và phân phối **Student-t** cho số trùng trung bình. Chuẩn hóa hàm chuẩn dùng `erfc` chính xác (~`10⁻¹⁴`) thay cho xấp xỉ Abramowitz–Stegun, bổ sung hiệu chỉnh liên tục (±0,5) cho runs test Wald–Wolfowitz và dùng `z = 1,959963984540054`.
+- **Backtest khách quan walk-forward.** Trong tab **Kiểm định**, thêm bảng kiểm thử 4 chiến lược (cố định tổng 10 / bộ `2–3–5`, số nóng, số lạnh/gan, lặp lại kỳ trước) chỉ đọc dữ liệu trước kỳ cần đoán. Mỗi chiến lược được so với kỳ vọng lý thuyết chính xác tính trên 216 khả năng công bằng của đúng các bộ số nó chọn.
+- **Service Worker & API.** Nâng bộ đệm lên `bingo18-shell-12.1`, `/api/storage` trả `"version": "12.1"`.
 
 ## Điểm mới ở phiên bản 12.0
 
@@ -30,7 +36,7 @@ Khi chưa có `DATABASE_URL`, máy chủ vẫn hoạt động bình thường v�
 - `GET /api/results`: kết quả Bingo18 mới nhất, trạng thái nguồn và thông tin `storage`.
 - `GET /api/history?before=<id>&limit=<n>`: phân trang kho lịch sử Bingo18 trên máy chủ (mới → cũ, tối đa 1.000 dòng/trang).
 - `GET /api/xsmt`: kết quả XSMT theo đài (tối đa 7 trang/thứ, giới hạn 1 giờ/lần).
-- `GET /api/storage`: trạng thái backend lưu trữ hiện tại và phiên bản `12.0`.
+- `GET /api/storage`: trạng thái backend lưu trữ hiện tại và phiên bản `12.1`.
 - `POST /api/checkpoint`: khóa một gợi ý cho kỳ đang chờ kế tiếp (yêu cầu cùng `Origin`/`Host`).
 - `POST /api/receipts`: lấy lại danh sách gợi ý đã khóa gắn với `client_id` (yêu cầu cùng `Origin`/`Host`).
 
@@ -47,7 +53,7 @@ Khi chưa có `DATABASE_URL`, máy chủ vẫn hoạt động bình thường v�
 ## Dùng trên iPhone và cập nhật giao diện
 
 1. Mở URL **HTTPS** bằng **Safari** → **Chia sẻ → Thêm vào Màn hình chính → Thêm**.
-2. Khi có phiên bản mới, service worker `bingo18-shell-12.0` tải bản mới và nút **Cập nhật ứng dụng** sẽ hiện trong mục **Hướng dẫn**. Các phản hồi `/api/*` và `/healthz` luôn đi qua mạng.
+2. Khi có phiên bản mới, service worker `bingo18-shell-12.1` tải bản mới và nút **Cập nhật ứng dụng** sẽ hiện trong mục **Hướng dẫn**. Các phản hồi `/api/*` và `/healthz` luôn đi qua mạng.
 
 ## Chạy cục bộ và kiểm thử
 

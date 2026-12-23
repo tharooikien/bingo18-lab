@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 import xsmt
 from storage import Store
 
-VERSION = '12.0'
+VERSION = '12.1'
 ROOT = Path(__file__).resolve().parent
 SOURCES = [
  'https://xosominhngoc.net.vn/bingo18',

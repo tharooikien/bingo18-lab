@@ -29,7 +29,7 @@ const Export11={
   const stats=[['Tong','So ky','Ty le mau','Xac suat ly thuyet','So ky mau'],...T.map(t=>{const n=draws.filter(r=>r.sum===t).length;return [t,n,draws.length?n/draws.length:0,ways[t]/216,draws.length]})];
   const reviews=[['Ma ky','Gio luu UTC','So 1','So 2','So 3','Tong goi y','Ket qua','Tong thuc','Trung tong','So trung','Trang thai','Xac minh gio quay'],...receipts.map(r=>{const o=Lab10.outcome(r,draws);return [r.target_id,r.saved_at,...r.nums,r.sum,o.actual?.nums.join('-')||'',o.actual?.sum??'',o.state==='compared'?(o.total?'Có':'Không'):'',o.matched??'',o.label,'Chưa xác minh']})];
   const acc=Lab10.accuracy(draws,receipts),dec=v=>Math.round(v*10000)/10000;
-  const note=acc.enough?'Du mau (>=30 ky da doi chieu)':'Chua du mau (<30 ky) - chi de tham khao';
+  const note=(acc.enough?'Du mau (>=30 ky da doi chieu)':'Chua du mau (<30 ky) - chi de tham khao')+' | CI 95%: '+(acc.ciMethod==='Clopper–Pearson chính xác / Student-t'?'Clopper-Pearson chinh xac / Student-t':'Wilson / chuan');
   const accuracy=[
    ['Chi so','Ket qua','Moc ngau nhien','Chenh lech','Can duoi 95%','Can tren 95%','So ky da doi chieu','Ghi chu'],
    ['% trung tong',acc.n?dec(acc.pTotal/100):'',dec(acc.base.sum/100),acc.n?dec((acc.pTotal-acc.base.sum)/100):'',acc.ciTotal[0]==null?'':dec(acc.ciTotal[0]/100),acc.ciTotal[1]==null?'':dec(acc.ciTotal[1]/100),acc.n,note],

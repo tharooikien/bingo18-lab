@@ -75,12 +75,15 @@ const Lab10={
   this._base={sum:pSum*100,combo:pCombo*100,match:mean};
   return this._base;
  },
- wilson(k,n){if(!n)return [null,null];const z=1.96,p=k/n,d=1+z*z/n,c=p+z*z/(2*n),m=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n));return [Math.max(0,(c-m)/d)*100,Math.min(1,(c+m)/d)*100];},
+ wilson(k,n){if(!n)return [null,null];const z=1.959963984540054,p=k/n,d=1+z*z/n,c=p+z*z/(2*n),m=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n));return [Math.max(0,(c-m)/d)*100,Math.min(1,(c+m)/d)*100];},
+ clopperPearson(k,n){return typeof Stats!=='undefined'&&Stats.clopperPearson?Stats.clopperPearson(k,n):this.wilson(k,n);},
  accuracy(rows,receipts){
   const done=receipts.map(r=>this.outcome(r,rows)).filter(o=>o.state==='compared');
-  const n=done.length,total=done.filter(o=>o.total).length,combo=done.filter(o=>o.combo).length,matched=done.reduce((s,o)=>s+(o.matched||0),0);
-  const mean=n?matched/n:0,sd=n>1?Math.sqrt(done.reduce((s,o)=>s+Math.pow((o.matched||0)-mean,2),0)/(n-1)):0,se=n?sd/Math.sqrt(n):0;
-  return {n,total,combo,matched,mean,base:this.baseline(),enough:n>=30,pTotal:n?total/n*100:0,pCombo:n?combo/n*100:0,ciTotal:this.wilson(total,n),ciCombo:this.wilson(combo,n),ciMatch:n>1?[Math.max(0,mean-1.96*se),Math.min(3,mean+1.96*se)]:[null,null]};
+  const n=done.length,total=done.filter(o=>o.total).length,combo=done.filter(o=>o.combo).length,matchedVals=done.map(o=>o.matched||0),matched=matchedVals.reduce((s,v)=>s+v,0);
+  const mean=n?matched/n:0,sd=n>1?Math.sqrt(matchedVals.reduce((s,v)=>s+Math.pow(v-mean,2),0)/(n-1)):0,se=n?sd/Math.sqrt(n):0;
+  const useExact=typeof Stats!=='undefined'&&Stats.clopperPearson&&Stats.meanCI;
+  const ciMatch=useExact?Stats.meanCI(matchedVals,0,3):(n>1?[Math.max(0,mean-1.959963984540054*se),Math.min(3,mean+1.959963984540054*se)]:[null,null]);
+  return {n,total,combo,matched,mean,base:this.baseline(),enough:n>=30,pTotal:n?total/n*100:0,pCombo:n?combo/n*100:0,ciTotal:this.clopperPearson(total,n),ciCombo:this.clopperPearson(combo,n),ciMatch,ciMethod:useExact?'Clopper–Pearson chính xác / Student-t':'Wilson / chuẩn'};
  },
  renderAccuracy(rows,receipts){
   const tb=document.getElementById('accuracyRows');if(!tb)return;
@@ -89,8 +92,8 @@ const Lab10={
   const delta=(v,b)=>(v-b>=0?'+':'')+(v-b).toFixed(2).replace('.',',')+' điểm %';
   const ci=c=>c&&c[0]!=null?`${c[0].toFixed(2).replace('.',',')}% – ${c[1].toFixed(2).replace('.',',')}%`:'—';
   if(st)st.textContent=a.enough
-   ?`Đã đối chiếu ${a.n} kỳ. So sánh chênh lệch với mốc ngẫu nhiên và đọc khoảng tin cậy 95%; 30 kỳ không tự chứng minh khả năng dự báo.`
-   :`Chưa đủ mẫu: mới ${a.n}/30 kỳ đã đối chiếu — các tỉ lệ dưới đây chỉ để tham khảo, chưa kết luận được gì.`;
+   ?`Đã đối chiếu ${a.n} kỳ. Khoảng tin cậy 95%: ${a.ciMethod}. 30 kỳ không tự chứng minh khả năng dự báo.`
+   :`Chưa đủ mẫu: mới ${a.n}/30 kỳ đã đối chiếu (khoảng 95%: ${a.ciMethod}) — các tỉ lệ dưới đây chỉ để tham khảo, chưa kết luận được gì.`;
   const rowsOut=[
    ['Số kỳ đã đối chiếu',String(a.n),'—','—','—'],
    ['% trùng tổng',a.n?pct(a.pTotal):'—',pct(a.base.sum),a.n?delta(a.pTotal,a.base.sum):'—',ci(a.ciTotal)],
