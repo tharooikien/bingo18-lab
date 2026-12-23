@@ -15,9 +15,11 @@ from bs4 import BeautifulSoup
 import xsmt
 from storage import Store
 
-VERSION = '12.1'
+VERSION = '12.2'
 ROOT = Path(__file__).resolve().parent
+VIETLOTT_URL = 'https://vietlott.vn/vi/choi/bingo/thong-ke-so-trung?tab=1&subtab=0&nocatche=1'
 SOURCES = [
+ VIETLOTT_URL,
  'https://xosominhngoc.net.vn/bingo18',
  'https://xosominhngoc.net.vn/kqxs-bingo18',
 ]
@@ -35,8 +37,56 @@ _LOCK = threading.Lock()
 _REFRESH_LOCK = threading.Lock()
 _RECEIPTS = OrderedDict()
 TIMEOUT = 16
-INTERVAL = 90
+INTERVAL = 30  # Faster polling for official Vietlott real-time feed, still rate-limited per process.
 STORE = None
+
+def parse_vietlott(html):
+    """Parse the official Vietlott Bingo18 real-time statistics table (transposed layout)."""
+    soup = BeautifulSoup(html, 'html.parser')
+    rows = []
+    for table in soup.select('table'):
+        trs = table.select('tr')
+        id_idx = next((i for i, tr in enumerate(trs)
+                       if (cells := tr.find_all(['td', 'th'], recursive=False))
+                       and re.fullmatch(r'Kỳ\s*quay', cells[0].get_text(' ', strip=True), re.I)), None)
+        if id_idx is None:
+            continue
+        ids = [c.get_text(strip=True) for c in trs[id_idx].find_all(['td', 'th'], recursive=False)[1:]]
+        ball_idx = next((i for i in range(id_idx + 1, len(trs))
+                         if (cells := trs[i].find_all(['td', 'th'], recursive=False))
+                         and re.search(r'Số\s*kết\s*quả', cells[0].get_text(' ', strip=True), re.I)), None)
+        if ball_idx is None or ball_idx + 2 >= len(trs):
+            continue
+        # First ball row carries the rowspan="3" label cell; the next two rows only contain values.
+        b1 = [c.get_text(strip=True) for c in trs[ball_idx].find_all(['td', 'th'], recursive=False)[1:]]
+        b2 = [c.get_text(strip=True) for c in trs[ball_idx + 1].find_all(['td', 'th'], recursive=False)]
+        b3 = [c.get_text(strip=True) for c in trs[ball_idx + 2].find_all(['td', 'th'], recursive=False)]
+        sum_idx = next((i for i in range(ball_idx + 3, len(trs))
+                        if (cells := trs[i].find_all(['td', 'th'], recursive=False))
+                        and re.fullmatch(r'Tổng', cells[0].get_text(' ', strip=True), re.I)), None)
+        totals = [c.get_text(strip=True) for c in trs[sum_idx].find_all(['td', 'th'], recursive=False)[1:]] if sum_idx is not None else None
+        if not ids or not (len(ids) == len(b1) == len(b2) == len(b3)):
+            continue
+        if totals is not None and len(totals) != len(ids):
+            totals = None
+        for idx, (raw_id, s1, s2, s3) in enumerate(zip(ids, b1, b2, b3)):
+            if not re.fullmatch(r'\d{5,10}', raw_id):
+                continue
+            if any(not re.fullmatch(r'[1-6]', s) for s in (s1, s2, s3)):
+                continue
+            nums = [int(s1), int(s2), int(s3)]
+            if totals is not None and re.fullmatch(r'\d+', totals[idx]) and int(totals[idx]) != sum(nums):
+                raise ValueError('Tổng trên trang Vietlott không khớp ba số')
+            rows.append((raw_id, '', nums))
+    dedup = {}
+    for id_, date, nums in rows:
+        key = id_.lstrip('0').zfill(7)
+        if key in dedup:
+            if dedup[key]['nums'] != nums:
+                raise ValueError('Mâu thuẫn kết quả trong trang Vietlott, từ chối đồng bộ')
+            continue
+        dedup[key] = {'id': key, 'date': date, 'nums': nums, 'sum': sum(nums), 'source': 'Vietlott'}
+    return sorted(dedup.values(), key=lambda r: int(r['id']), reverse=True)
 
 def parse_results(html):
     soup = BeautifulSoup(html, 'html.parser')
@@ -108,12 +158,24 @@ def fetch_live():
     errors=[]
     for url in SOURCES:
         try:
-            resp=requests.get(url,headers={'User-Agent':'Bingo18Research/1.0 (educational statistics; contact site operator for access)'},timeout=TIMEOUT)
+            is_vl = 'vietlott.vn' in url
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36' if is_vl else 'Bingo18Research/1.0 (educational statistics; contact site operator for access)',
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.5',
+            }
+            resp=requests.get(url,headers=headers,timeout=TIMEOUT)
             resp.raise_for_status()
+            if is_vl:
+                rows=parse_vietlott(resp.text)
+                if not rows: raise ValueError('Không tìm được bảng kỳ quay và 3 số hợp lệ trên Vietlott')
+                next_id=str(int(rows[0]['id'])+1).zfill(7)
+                checks={'cards':len(rows),'incomplete':0,'invalid':0,'duplicates':0,'pending_id':next_id,'pending_inferred':True}
+                return rows,url,None,checks
             rows=parse_results(resp.text)
             if not rows: raise ValueError('Không tìm được kỳ quay và 3 số hợp lệ trên trang; có thể website đã đổi cấu trúc hoặc tải nội dung bằng JavaScript')
             return rows,url,None,source_checks(resp.text)
-        except Exception as e: errors.append(type(e).__name__+': '+str(e)[:170])
+        except Exception as e: errors.append(('Vietlott ' if 'vietlott.vn' in url else 'Minh Ngọc ')+type(e).__name__+': '+str(e)[:150])
     return None,None,' | '.join(errors),{}
 
 def utcnow():
@@ -312,6 +374,6 @@ def main():
     info=store.info()
     print(f'Bingo18 LAB {VERSION} · storage: {info["backend"]} (durable={info["durable"]})' + (f' · error: {info["error"]}' if info['error'] else ''))
     print(f'Open http://{args.host}:{args.port} in your browser')
-    print('Requests to source are rate-limited to every 90 seconds per server instance.')
+    print('Requests to source are rate-limited to every 30 seconds per server instance.')
     ThreadingHTTPServer((args.host,args.port),Handler).serve_forever()
 if __name__=='__main__':main()

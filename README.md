@@ -1,6 +1,12 @@
-# Bingo18 LAB 12.1
+# Bingo18 LAB 12.2
 
 Ứng dụng web tiếng Việt để lưu lịch sử Bingo18, kiểm định tính ngẫu nhiên của mẫu đã ghi nhận và phân tích kết quả xổ số miền Trung (XSMT) theo đài.
+
+## Điểm mới ở phiên bản 12.2
+
+- **Nguồn chính thức Vietlott (`server.py`, `index.html`).** Ưu tiên đọc trực tiếp từ `https://vietlott.vn/vi/choi/bingo/thong-ke-so-trung?tab=1&subtab=0&nocatche=1` (bảng thời gian thực, kiểm tra khớp dòng `Tổng`), tự động dự phòng sang Minh Ngọc nếu Vietlott tạm lỗi.
+- **Tăng tốc độ cập nhật.** Giảm chu kỳ giới hạn làm mới trên máy chủ và trình duyệt từ 90 giây xuống **30 giây** để bắt kỳ quay mới nhanh hơn.
+- **Service Worker & API.** Nâng bộ đệm lên `bingo18-shell-12.2`, `/api/storage` trả `"version": "12.2"`.
 
 ## Điểm mới ở phiên bản 12.1
 
@@ -17,7 +23,7 @@
 
 ## Chức năng chính
 
-- **Bingo18.** Đồng bộ kết quả từ Minh Ngọc (giới hạn 90 giây/lần), xem kho lịch sử và thống kê, khóa gợi ý ngẫu nhiên theo biên nhận máy chủ và đối chiếu với kết quả thật. Kho trên thiết bị nằm trong IndexedDB; có thể tải thêm lịch sử từ kho máy chủ, sao lưu/khôi phục JSON, xuất Excel (.xlsx) 4 trang, xuất/nhập CSV.
+- **Bingo18.** Đồng bộ kết quả từ Vietlott chính thức (giới hạn 30 giây/lần, dự phòng sang Minh Ngọc), xem kho lịch sử và thống kê, khóa gợi ý ngẫu nhiên theo biên nhận máy chủ và đối chiếu với kết quả thật. Kho trên thiết bị nằm trong IndexedDB; có thể tải thêm lịch sử từ kho máy chủ, sao lưu/khôi phục JSON, xuất Excel (.xlsx) 4 trang, xuất/nhập CSV.
 - **Kiểm định.** Đánh giá mẫu đã ghi nhận so với mô hình quay công bằng độc lập (không tạo dự đoán).
 - **Xổ số miền Trung.** Chọn 14 đài và giới hạn 7, 14, 30 hoặc tất cả kỳ đã đọc; hiển thị giải Tám, giải Đặc biệt, top 10 cặp hai số cuối, thống kê chữ số làm mượt `(c + 5) / (n + 50)` và kiểm định đồng đều chữ số.
 - **Đối chiếu gợi ý đã khóa.** So sánh tỉ lệ trùng tổng, trùng đủ bộ 3 số (không xét thứ tự) và số trùng trung bình với mốc ngẫu nhiên tính từ 216 bộ có thứ tự kèm khoảng tin cậy 95%.
@@ -36,7 +42,7 @@ Khi chưa có `DATABASE_URL`, máy chủ vẫn hoạt động bình thường v�
 - `GET /api/results`: kết quả Bingo18 mới nhất, trạng thái nguồn và thông tin `storage`.
 - `GET /api/history?before=<id>&limit=<n>`: phân trang kho lịch sử Bingo18 trên máy chủ (mới → cũ, tối đa 1.000 dòng/trang).
 - `GET /api/xsmt`: kết quả XSMT theo đài (tối đa 7 trang/thứ, giới hạn 1 giờ/lần).
-- `GET /api/storage`: trạng thái backend lưu trữ hiện tại và phiên bản `12.1`.
+- `GET /api/storage`: trạng thái backend lưu trữ hiện tại và phiên bản `12.2`.
 - `POST /api/checkpoint`: khóa một gợi ý cho kỳ đang chờ kế tiếp (yêu cầu cùng `Origin`/`Host`).
 - `POST /api/receipts`: lấy lại danh sách gợi ý đã khóa gắn với `client_id` (yêu cầu cùng `Origin`/`Host`).
 
@@ -53,7 +59,7 @@ Khi chưa có `DATABASE_URL`, máy chủ vẫn hoạt động bình thường v�
 ## Dùng trên iPhone và cập nhật giao diện
 
 1. Mở URL **HTTPS** bằng **Safari** → **Chia sẻ → Thêm vào Màn hình chính → Thêm**.
-2. Khi có phiên bản mới, service worker `bingo18-shell-12.1` tải bản mới và nút **Cập nhật ứng dụng** sẽ hiện trong mục **Hướng dẫn**. Các phản hồi `/api/*` và `/healthz` luôn đi qua mạng.
+2. Khi có phiên bản mới, service worker `bingo18-shell-12.2` tải bản mới và nút **Cập nhật ứng dụng** sẽ hiện trong mục **Hướng dẫn**. Các phản hồi `/api/*` và `/healthz` luôn đi qua mạng.
 
 ## Chạy cục bộ và kiểm thử
 

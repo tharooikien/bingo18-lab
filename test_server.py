@@ -109,6 +109,55 @@ class ServerLogicTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['id'], '0012345')
 
+    def test_parse_vietlott_table_and_total_check(self):
+        html = '''
+        <table>
+          <tr><td>Kỳ quay</td><td>0202410</td><td>0202411</td></tr>
+          <tr><td rowspan="3">Số kết quả</td><td>6</td><td>4</td></tr>
+          <tr><td>5</td><td>4</td></tr>
+          <tr><td>6</td><td>4</td></tr>
+          <tr><td>Tổng</td><td>17</td><td>12</td></tr>
+          <tr><td>Lớn/Hòa/Nhỏ</td><td>Lớn</td><td>Lớn</td></tr>
+        </table>
+        '''
+        rows = server.parse_vietlott(html)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], {'id': '0202411', 'date': '', 'nums': [4, 4, 4], 'sum': 12, 'source': 'Vietlott'})
+        self.assertEqual(rows[1]['nums'], [6, 5, 6])
+        with self.assertRaisesRegex(ValueError, 'Vietlott'):
+            server.parse_vietlott(html.replace('<td>12</td>', '<td>13</td>'))
+
+    def test_fetch_live_prefers_vietlott_and_falls_back(self):
+        vl_html = '''
+        <table>
+          <tr><td>Kỳ quay</td><td>0202411</td></tr>
+          <tr><td rowspan="3">Số kết quả</td><td>4</td></tr>
+          <tr><td>4</td></tr>
+          <tr><td>4</td></tr>
+          <tr><td>Tổng</td><td>12</td></tr>
+        </table>
+        '''
+        class Resp:
+            def __init__(self, text): self.text = text
+            def raise_for_status(self): pass
+        with patch.object(server.requests, 'get', return_value=Resp(vl_html)):
+            rows, url, err, checks = server.fetch_live()
+        self.assertIsNone(err)
+        self.assertEqual(url, server.VIETLOTT_URL)
+        self.assertEqual(rows[0]['id'], '0202411')
+        self.assertEqual(checks['pending_id'], '0202412')
+        self.assertTrue(checks['pending_inferred'])
+        # Fallback to Minh Ngoc when Vietlott fails.
+        def side_effect(url, **kwargs):
+            if 'vietlott.vn' in url:
+                raise RuntimeError('blocked')
+            return Resp(sample_html('0001002'))
+        with patch.object(server.requests, 'get', side_effect=side_effect):
+            rows, url, err, checks = server.fetch_live()
+        self.assertIsNone(err)
+        self.assertIn('xosominhngoc.net.vn', url)
+        self.assertEqual(checks['pending_id'], '0001002')
+
     def test_parse_results_rejects_mismatched_total(self):
         bad = sample_html().replace('Tổng 3 số: 12', 'Tổng 3 số: 13')
         with self.assertRaisesRegex(ValueError, 'Tổng'):
