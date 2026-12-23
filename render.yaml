@@ -9,3 +9,7 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
+      # Optional: set a free PostgreSQL connection string (e.g. Neon, Supabase)
+      # so history, XSMT samples and locked suggestions survive Render Free restarts.
+      - key: DATABASE_URL
+        sync: false

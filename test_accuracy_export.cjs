@@ -1,15 +1,17 @@
 'use strict';
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
+const path=require('node:path');
 const vm=require('node:vm');
 
+const dir=__dirname;
 const elements={accuracyRows:{innerHTML:''},accuracyStatus:{textContent:''}};
 const ways={};
 for(let a=1;a<=6;a++)for(let b=1;b<=6;b++)for(let c=1;c<=6;c++)ways[a+b+c]=(ways[a+b+c]||0)+1;
 const context={Blob,TextEncoder,document:{getElementById:id=>elements[id]},esc:x=>String(x),T:Array.from({length:16},(_,i)=>i+3),ways,type:()=>''};
 vm.createContext(context);
-vm.runInContext(fs.readFileSync('lab10.js','utf8')+';this.lab=Lab10',context);
-vm.runInContext(fs.readFileSync('exports.js','utf8')+';this.exports=Export11',context);
+vm.runInContext(fs.readFileSync(path.join(dir,'lab10.js'),'utf8')+';this.lab=Lab10',context);
+vm.runInContext(fs.readFileSync(path.join(dir,'exports.js'),'utf8')+';this.exports=Export11',context);
 const lab=context.lab, exporter=context.exports;
 lab.issues=[];lab.feed={conflicts:[]};
 
@@ -26,6 +28,16 @@ const a=lab.accuracy(draws,receipts);
 assert.equal(a.n,2);assert.equal(a.total,1);assert.equal(a.combo,1);assert.equal(a.mean,2.5);
 assert.ok(a.ciTotal[0]<50&&a.ciTotal[1]>50);
 assert.equal(lab.accuracy(draws,[]).n,0);
+// Index cache updates when the array reference is mutated at the head.
+assert.equal(lab.outcome(receipts[0],draws).state,'compared');
+const mutated=[{id:'1234568',date:'01/12/2026',nums:[6,6,6],sum:18},draws[1]];
+assert.equal(lab.outcome(receipts[0],mutated).total,false);
+// CSV preserves plain negative numbers/percentages while quoting formula injection.
+assert.equal(exporter.csvCell('-1,23%'),'"-1,23%"');
+assert.equal(exporter.csvCell('=SUM(A1:A2)'),'"\'=SUM(A1:A2)"');
+assert.equal(exporter.csvCell('+cmd'),'"\'+cmd"');
+assert.equal(exporter.csvCell('-cmd'),'"\'-cmd"');
+
 lab.renderAccuracy(draws,receipts);
 assert.match(elements.accuracyStatus.textContent,/2\/30/);
 assert.equal((elements.accuracyRows.innerHTML.match(/chưa đủ mẫu/g)||[]).length,4);
@@ -41,5 +53,5 @@ assert.equal(exporter.datasets(draws,[])[3].rows[1][1],'');
  assert.match(content,/<sheet name="Ty le" sheetId="4"/);
  assert.match(content,/<c r="B2" s="2"><v>0\.5<\/v><\/c>/);
  assert.match(content,/<c r="B4" s="0"><v>2\.5<\/v><\/c>/);
- console.log('Baseline, matched samples, four-sheet Excel and CSV formatting: OK');
+ console.log('Baseline, matched samples, CSV safety, four-sheet Excel: OK');
 })().catch(e=>{console.error(e);process.exitCode=1});

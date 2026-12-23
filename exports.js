@@ -1,7 +1,8 @@
 'use strict';
 const Export11={
  xml:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c])).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,''),
- csvCell(v){let s=String(v??'');if(/^[\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'},
+ // Guard against spreadsheet formula injection, but keep plain numbers such as -1,23% readable.
+ csvCell(v){let s=String(v??'');if(/^[\s]*[=+@-]/.test(s)&&!/^-?\d+([.,]\d+)?%?$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'},
  csvSheet(sheet){
   if(sheet.name!=='Ty le')return sheet.rows;
   const pct=v=>typeof v==='number'?(v*100).toFixed(2).replace('.',',')+'%':v;

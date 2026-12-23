@@ -30,5 +30,6 @@ const XSMT = {
   document.getElementById('xsmtRanking').innerHTML=ranked.map(r=>`<tr><td><b>${r.value}</b></td><td>${r.count}/${n}</td><td>${fmt(r.count/n)}</td><td>1,00%</td></tr>`).join('')||'<tr><td colspan="4">Chưa đủ dữ liệu.</td></tr>';
   for(const [id,values] of [['xsmtEighthTens',eighthTens],['xsmtEighthUnits',eighthUnits],['xsmtSpecialTens',specialTens],['xsmtSpecialUnits',specialUnits]])document.getElementById(id).innerHTML=this.digitTable(values,n);
   document.getElementById('xsmtRecent').innerHTML=rows.slice(0,12).map(r=>`<tr><td>${r.date}</td><td><b>${r.eighth}</b></td><td>${r.special}</td><td><b>${r.tail}</b></td></tr>`).join('')||'<tr><td colspan="4">Chưa có kỳ hợp lệ.</td></tr>';
+  if(typeof Stats!=='undefined')Stats.renderXsmt(rows);
  }
 };

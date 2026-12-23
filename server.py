@@ -1,26 +1,42 @@
 #!/usr/bin/env python3
 """Bingo18 research proxy. Run: python server.py. Requires requests and beautifulsoup4.
 No claim of affiliation with data publishers. Respect access permissions/rate limits.
+
+Version 12.0: whitelisted static files, security headers, persistent storage
+(PostgreSQL via DATABASE_URL or local SQLite), server history and receipt sync.
 """
 import json, re, time, threading, datetime, os, hashlib, secrets
+from collections import OrderedDict
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 import requests
 from bs4 import BeautifulSoup
 import xsmt
+from storage import Store
 
+VERSION = '12.0'
 ROOT = Path(__file__).resolve().parent
 SOURCES = [
  'https://xosominhngoc.net.vn/bingo18',
  'https://xosominhngoc.net.vn/kqxs-bingo18',
 ]
+# Only these files are served. Source code, databases and backups stay private.
+STATIC = {
+    '/': 'index.html', '/index.html': 'index.html', '/lab10.js': 'lab10.js', '/exports.js': 'exports.js',
+    '/mobile.js': 'mobile.js', '/xsmt.js': 'xsmt.js', '/stats.js': 'stats.js', '/ui.js': 'ui.js',
+    '/sync.js': 'sync.js', '/sw.js': 'sw.js', '/manifest.webmanifest': 'manifest.webmanifest',
+    '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png',
+}
+MAX_ROWS = 5000          # Bingo18 draws kept in RAM
+MAX_RECEIPTS_RAM = 5000  # fallback receipts kept in RAM when the database is down
 _CACHE = {'rows': [], 'fetched_at': None, 'source': None, 'error': 'Chưa kết nối nguồn', 'last_attempt': 0, 'pending_id': None, 'latest_changed_at': None, 'source_checks': {}, 'conflicts': []}
 _LOCK = threading.Lock()
 _REFRESH_LOCK = threading.Lock()
-_RECEIPTS = {}
+_RECEIPTS = OrderedDict()
 TIMEOUT = 16
 INTERVAL = 90
+STORE = None
 
 def parse_results(html):
     soup = BeautifulSoup(html, 'html.parser')
@@ -58,11 +74,13 @@ def parse_results(html):
         try:
             if date: datetime.datetime.strptime(date,'%d/%m/%Y')
         except ValueError: date=''
-        if id_ in dedup:
-            if dedup[id_]['nums']!=nums: raise ValueError('Mâu thuẫn kết quả trong cùng trang, từ chối đồng bộ')
-            if not dedup[id_]['date'] and date: dedup[id_]['date']=date
+        # Normalise IDs first so '0123456' and '123456' are the same draw.
+        key=id_.lstrip('0').zfill(7)
+        if key in dedup:
+            if dedup[key]['nums']!=nums: raise ValueError('Mâu thuẫn kết quả trong cùng trang, từ chối đồng bộ')
+            if not dedup[key]['date'] and date: dedup[key]['date']=date
             continue
-        dedup[id_]={'id':id_.zfill(7),'date':date,'nums':nums,'sum':sum(nums),'source':'Xổ Số Minh Ngọc'}
+        dedup[key]={'id':key,'date':date,'nums':nums,'sum':sum(nums),'source':'Xổ Số Minh Ngọc'}
     return sorted(dedup.values(),key=lambda r:int(r['id']),reverse=True)
 
 def source_checks(html):
@@ -74,7 +92,7 @@ def source_checks(html):
         m = re.search(r'#\s*(\d{5,10})', label.get_text(' ', strip=True)) if label else None
         if not m: continue
         counts['cards'] += 1
-        id_ = m.group(1).zfill(7)
+        id_ = m.group(1).lstrip('0').zfill(7)
         if id_ in seen: counts['duplicates'] += 1
         seen.add(id_)
         balls = card.select('.vk-bong li') or card.select('.vk-chuoi .kq')
@@ -101,6 +119,9 @@ def fetch_live():
 def utcnow():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
+def iso(ts):
+    return datetime.datetime.fromtimestamp(ts,datetime.timezone.utc).isoformat() if ts else None
+
 def refresh(force=False):
     # One source request at a time; even forced checks respect publisher rate limits.
     with _REFRESH_LOCK:
@@ -109,6 +130,7 @@ def refresh(force=False):
             if now-_CACHE['last_attempt']<INTERVAL: return dict(_CACHE)
             _CACHE['last_attempt']=now
         rows,url,error,checks=fetch_live()
+        new_rows=[]
         with _LOCK:
             if rows is not None:
                 existing={r['id']:r for r in _CACHE['rows']}
@@ -118,10 +140,13 @@ def refresh(force=False):
                     old=existing.get(r['id'])
                     if old and (old['nums']!=r['nums'] or (old['date'] and r['date'] and old['date']!=r['date'])):
                         conflicts.append(r['id'])
-                    else: existing[r['id']]=r
+                    elif not old:
+                        existing[r['id']]=r; new_rows.append(r)
+                    elif not old['date'] and r['date']:
+                        existing[r['id']]=dict(old,date=r['date'])
                 if conflicts: error='Kết quả mâu thuẫn, giữ nguyên bản đã lưu: '+', '.join(conflicts[:6])
-                _CACHE['conflicts']=sorted(set(_CACHE['conflicts']+conflicts))
-                _CACHE['rows']=sorted(existing.values(),key=lambda r:int(r['id']),reverse=True)
+                _CACHE['conflicts']=sorted(set(_CACHE['conflicts']+conflicts),key=int)[-200:]
+                _CACHE['rows']=sorted(existing.values(),key=lambda r:int(r['id']),reverse=True)[:MAX_ROWS]
                 stamp=utcnow()
                 if _CACHE['rows'] and _CACHE['rows'][0]['id']!=previous: _CACHE['latest_changed_at']=stamp
                 _CACHE['fetched_at']=stamp
@@ -129,22 +154,52 @@ def refresh(force=False):
                 _CACHE['source_checks']=checks
                 _CACHE['pending_id']=checks.get('pending_id')
             _CACHE['error']=error
-            return dict(_CACHE)
+            state=dict(_CACHE)
+        if new_rows and STORE: STORE.save_draws(new_rows, utcnow())
+        return state
+
+def storage_info():
+    if not STORE: return {'backend':'none','durable':False,'ok':False,'error':'Chưa khởi tạo'}
+    return STORE.info()
 
 def results_payload():
     state=refresh(); rows=state['rows']
     return {
+        'version':VERSION,
         'status':'ok' if state['error'] is None else ('stale' if rows else 'unavailable'),
         'server_at':utcnow(), 'fetched_at':state['fetched_at'], 'source_url':state['source'],
-        'last_attempt':datetime.datetime.fromtimestamp(state['last_attempt'],datetime.timezone.utc).isoformat(),
+        'last_attempt':iso(state['last_attempt']),
         'latest_changed_at':state['latest_changed_at'], 'pending_id':state['pending_id'],
         'source_checks':state['source_checks'], 'conflicts':state['conflicts'],
         'error':state['error'], 'count':len(rows),'rows':rows[:500],
-        'notice':'Lịch sử lâu dài lưu trên trình duyệt của từng thiết bị. Nguồn chưa cung cấp giờ quay đã xác minh.'}
+        'storage':storage_info(),
+        'notice':'Lịch sử lưu trên thiết bị và trong kho máy chủ (nếu đã cấu hình cơ sở dữ liệu). Nguồn chưa cung cấp giờ quay đã xác minh.'}
+
+def history_payload(query):
+    """Page through the server archive, newest first: ?before=<id>&limit=<n>."""
+    before=(query.get('before') or [''])[0]
+    if before and not re.fullmatch(r'\d{5,10}',before): raise ValueError('Mã kỳ không hợp lệ')
+    try: limit=max(1,min(1000,int((query.get('limit') or ['500'])[0])))
+    except ValueError: raise ValueError('Giới hạn không hợp lệ')
+    before=before.lstrip('0').zfill(7) if before else None
+    if STORE and STORE.kind!='memory':
+        rows=STORE.load_draws(limit=limit,before=before)
+    else:
+        with _LOCK: rows=[r for r in _CACHE['rows'] if not before or int(r['id'])<int(before)][:limit]
+    return {'rows':rows,'count':len(rows),'next_before':rows[-1]['id'] if len(rows)==limit else None,
+            'total':STORE.count_draws() if STORE else len(_CACHE['rows']),'storage':storage_info()}
+
+def valid_client(client):
+    if not isinstance(client,str) or not re.fullmatch(r'[a-f0-9]{32}',client): raise ValueError('Thiếu mã thiết bị hợp lệ')
+    return client
+
+def _remember(key,receipt):
+    _RECEIPTS[key]=receipt
+    _RECEIPTS.move_to_end(key)
+    while len(_RECEIPTS)>MAX_RECEIPTS_RAM: _RECEIPTS.popitem(last=False)
 
 def make_receipt(body):
-    nums=body.get('nums'); client=body.get('client_id','')
-    if not isinstance(client,str) or not re.fullmatch(r'[a-f0-9]{32}',client): raise ValueError('Thiếu mã thiết bị hợp lệ')
+    nums=body.get('nums'); client=valid_client(body.get('client_id',''))
     if not isinstance(nums,list) or len(nums)!=3 or any(type(n) is not int or n<1 or n>6 for n in nums): raise ValueError('Ba số phải là số nguyên 1–6')
     state=refresh()
     with _LOCK:
@@ -156,17 +211,54 @@ def make_receipt(body):
         if target in {r['id'] for r in state['rows']}: raise ValueError('Kỳ này đã có kết quả')
         key=client+':'+target
         if key in _RECEIPTS: return dict(_RECEIPTS[key])
-        receipt={'target_id':target,'base_id':base,'nums':nums,'sum':sum(nums),'saved_at':utcnow(),
-            'source_checked_at':state['fetched_at'],'source_url':state['source'],
-            'timing_status':'unverified','nonce':secrets.token_hex(12)}
-        receipt['fingerprint']=hashlib.sha256(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-        _RECEIPTS[key]=receipt
-        return dict(receipt)
+    # The persistent store is the source of truth across restarts and instances.
+    if STORE:
+        stored=STORE.get_receipt(client,target)
+        if stored:
+            with _LOCK: _remember(key,stored)
+            return dict(stored)
+    receipt={'target_id':target,'base_id':base,'nums':nums,'sum':sum(nums),'saved_at':utcnow(),
+        'source_checked_at':state['fetched_at'],'source_url':state['source'],
+        'timing_status':'unverified','nonce':secrets.token_hex(12)}
+    receipt['fingerprint']=hashlib.sha256(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    saved=STORE.save_receipt(client,receipt) if STORE else None
+    receipt=dict(saved) if saved else receipt
+    receipt['server_stored']=bool(saved) and bool(STORE and STORE.durable)
+    with _LOCK:
+        if key in _RECEIPTS: return dict(_RECEIPTS[key])
+        _remember(key,receipt)
+    return dict(receipt)
+
+def receipts_payload(body):
+    client=valid_client(body.get('client_id',''))
+    by_id={r['target_id']:r for r in (STORE.list_receipts(client) if STORE else [])}
+    with _LOCK:
+        for k,v in _RECEIPTS.items():
+            if k.startswith(client+':') and v['target_id'] not in by_id: by_id[v['target_id']]=dict(v)
+    rows=sorted(by_id.values(),key=lambda r:int(r['target_id']),reverse=True)
+    return {'receipts':rows,'count':len(rows),'storage':storage_info()}
 
 class Handler(SimpleHTTPRequestHandler):
+    server_version='Bingo18LAB/'+VERSION
+    sys_version=''
     def __init__(self,*args,**kwargs): super().__init__(*args,directory=str(ROOT),**kwargs)
+    def end_headers(self):
+        if getattr(self,'_static',False): self.send_header('Cache-Control','no-cache')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Referrer-Policy','same-origin')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
+        super().end_headers()
+    def log_request(self,code='-',size='-'):
+        # Never log query strings (they could contain identifiers).
+        if os.environ.get('BINGO18_QUIET'): return
+        self.log_message('"%s %s" %s',self.command or '-',getattr(self,'_logpath',urlparse(self.path).path),code)
+    def do_HEAD(self):
+        path=urlparse(self.path).path; self._logpath=path
+        if path not in STATIC: return self.send_error(404)
+        self._static=True; self.path='/'+STATIC[path]; super().do_HEAD()
     def do_GET(self):
-        path=urlparse(self.path).path
+        url=urlparse(self.path); path=url.path; self._logpath=path
         if path=='/healthz':
             raw=b'{"ok":true}'
             self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
@@ -174,12 +266,22 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json(results_payload())
         elif path=='/api/xsmt':
             self.send_json(xsmt.payload())
-        else: super().do_GET()
+        elif path=='/api/history':
+            try: self.send_json(history_payload(parse_qs(url.query)))
+            except ValueError as e: self.send_json({'error':str(e)},400)
+        elif path=='/api/storage':
+            self.send_json(dict(storage_info(),version=VERSION))
+        elif path in STATIC:
+            self._static=True; self.path='/'+STATIC[path]
+            super().do_GET()
+        else:
+            self.send_json({'error':'Không tìm thấy'},404)
     def send_json(self,payload,status=200):
         raw=json.dumps(payload,ensure_ascii=False).encode('utf-8')
         self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
     def do_POST(self):
-        if urlparse(self.path).path!='/api/checkpoint': return self.send_json({'error':'Không tìm thấy'},404)
+        path=urlparse(self.path).path; self._logpath=path
+        if path not in ('/api/checkpoint','/api/receipts'): return self.send_json({'error':'Không tìm thấy'},404)
         # Only this app may submit suggestions. No cross-origin write access.
         origin=self.headers.get('Origin','')
         if not origin or urlparse(origin).netloc != self.headers.get('Host'): return self.send_json({'error':'Nguồn yêu cầu không hợp lệ'},403)
@@ -188,14 +290,27 @@ class Handler(SimpleHTTPRequestHandler):
             if not 0<length<=4096: raise ValueError('Nội dung quá lớn hoặc trống')
             body=json.loads(self.rfile.read(length))
             if not isinstance(body,dict): raise ValueError('Dữ liệu không hợp lệ')
-            self.send_json(make_receipt(body))
+            self.send_json(make_receipt(body) if path=='/api/checkpoint' else receipts_payload(body))
         except (ValueError,TypeError) as e: self.send_json({'error':str(e)},409)
-        except Exception: self.send_json({'error':'Không thể lưu mốc lúc này; vui lòng thử lại'},503)
+        except Exception: self.send_json({'error':'Không thể xử lý lúc này; vui lòng thử lại'},503)
 
+def init_store(store=None):
+    """Attach storage and warm the RAM caches from it."""
+    global STORE
+    STORE=store or Store()
+    rows=STORE.load_draws(limit=MAX_ROWS)
+    with _LOCK:
+        known={r['id'] for r in _CACHE['rows']}
+        _CACHE['rows']=sorted(_CACHE['rows']+[r for r in rows if r['id'] not in known],key=lambda r:int(r['id']),reverse=True)[:MAX_ROWS]
+    xsmt.attach_store(STORE)
+    return STORE
 
 def main():
     import argparse
     p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=int(os.environ.get('PORT',8765)));p.add_argument('--host',default=os.environ.get('HOST','0.0.0.0'));args=p.parse_args()
+    store=init_store()
+    info=store.info()
+    print(f'Bingo18 LAB {VERSION} · storage: {info["backend"]} (durable={info["durable"]})' + (f' · error: {info["error"]}' if info['error'] else ''))
     print(f'Open http://{args.host}:{args.port} in your browser')
     print('Requests to source are rate-limited to every 90 seconds per server instance.')
     ThreadingHTTPServer((args.host,args.port),Handler).serve_forever()
