@@ -128,35 +128,76 @@ class ServerLogicTests(unittest.TestCase):
             server.parse_vietlott(html.replace('<td>12</td>', '<td>13</td>'))
 
     def test_fetch_live_prefers_vietlott_and_falls_back(self):
-        vl_html = '''
-        <table>
-          <tr><td>Kỳ quay</td><td>0202411</td></tr>
-          <tr><td rowspan="3">Số kết quả</td><td>4</td></tr>
-          <tr><td>4</td></tr>
-          <tr><td>4</td></tr>
-          <tr><td>Tổng</td><td>12</td></tr>
-        </table>
+        api_json = {
+            'live_ky': '0202734', 'live_date': '2026-12-25 00:00:00',
+            'next_ky': '0202735', 'next_date': '2026-12-25 21:54:00',
+            'lastResult': {'ky': '0202734', 'date': '2026-12-25 00:00:00', 'kq': ['4', '1', '6'], 'total': 11},
+        }
+        week_html = '''
+        <b data-bg-next-code>#0202735</b>
+        <div class="btk-week__head"><span>Thời gian</span><span><em>Ngày 24/12</em><b>Tổng</b></span><span><em>Hôm nay</em><b>Tổng</b></span></div>
+        <div class="btk-week__row"><span class="btk-week__t">21:53</span>
+          <span><span class="btk-ball">2</span><span class="btk-ball">3</span><span class="btk-ball">5</span><b class="btk-wsum" title="#0202575">10</b></span>
+          <span><span class="btk-ball">1</span><span class="btk-ball">4</span><span class="btk-ball">6</span><b class="btk-wsum" title="#0202734">11</b></span>
+        </div>
+        <!-- 25/12/2026 -->
         '''
         class Resp:
-            def __init__(self, text): self.text = text
+            def __init__(self, text='', payload=None):
+                self.text = text
+                self._payload = payload
             def raise_for_status(self): pass
-        with patch.object(server.requests, 'get', return_value=Resp(vl_html)):
-            rows, url, err, checks = server.fetch_live()
+            def json(self): return self._payload
+
+        def vl_both(url, **kwargs):
+            if url == server.VIETLOTT_API:
+                return Resp(payload=api_json)
+            if url == server.VIETLOTT_STATS_URL:
+                return Resp(text=week_html)
+            raise RuntimeError('unexpected ' + url)
+
+        with patch.object(server.requests, 'get', side_effect=vl_both):
+            rows, url, err, checks = server.fetch_live(need_week=True)
         self.assertIsNone(err)
-        self.assertEqual(url, server.VIETLOTT_URL)
-        self.assertEqual(rows[0]['id'], '0202411')
-        self.assertEqual(checks['pending_id'], '0202412')
-        self.assertTrue(checks['pending_inferred'])
-        # Fallback to Minh Ngoc when Vietlott fails.
+        self.assertEqual(url, server.VIETLOTT_API)
+        self.assertEqual(len(rows), 2)
+        # Original ball order from JSON API is preserved over sorted weekly HTML!
+        self.assertEqual(rows[0]['id'], '0202734')
+        self.assertEqual(rows[0]['nums'], [4, 1, 6])
+        self.assertEqual(rows[0]['date'], '25/12/2026')
+        self.assertEqual(rows[1]['date'], '24/12/2026')
+        self.assertEqual(checks['pending_id'], '0202735')
+        self.assertTrue(checks['week_loaded'])
+
+        # Multiset equality avoids false conflicts between sorted Vietlott and unsorted Minh Ngoc.
+        server._CACHE['rows'] = [{'id': '0202734', 'date': '', 'nums': [1, 4, 6], 'sum': 11, 'source': 'Vietlott'}]
+        server._CACHE['last_attempt'] = 0
+        with patch.object(server, 'fetch_live', return_value=([{'id': '0202734', 'date': '25/12/2026', 'nums': [4, 1, 6], 'sum': 11, 'source': 'Xổ Số Minh Ngọc'}], server.SOURCES[-1], None, {'pending_id': '0202735'})):
+            state = server.refresh()
+        self.assertIsNone(state['error'])
+        self.assertEqual(state['conflicts'], [])
+        self.assertEqual(state['rows'][0]['nums'], [4, 1, 6])
+        self.assertEqual(state['rows'][0]['date'], '25/12/2026')
+
+        # Fallback to Minh Ngoc when all Vietlott URLs fail.
         def side_effect(url, **kwargs):
             if 'vietlott.vn' in url:
                 raise RuntimeError('blocked')
-            return Resp(sample_html('0001002'))
+            return Resp(text=sample_html('0001002'))
         with patch.object(server.requests, 'get', side_effect=side_effect):
             rows, url, err, checks = server.fetch_live()
         self.assertIsNone(err)
         self.assertIn('xosominhngoc.net.vn', url)
         self.assertEqual(checks['pending_id'], '0001002')
+
+    def test_parse_vietlott_results_page_and_year_rollover(self):
+        kq_html = '''<table><tr><th>#0202734</th><td>Thứ 6 Ngày 25.12.2026 21h:53</td>
+        <td><span class="bgs-ball">1</span><span class="bgs-ball">4</span><span class="bgs-ball">6</span> HÒA TỔNG 11</td></tr></table>'''
+        rows = server.parse_vietlott_results_page(kq_html)
+        self.assertEqual(rows, [{'id': '0202734', 'date': '25/12/2026', 'nums': [1, 4, 6], 'sum': 11, 'source': 'Vietlott'}])
+        import datetime
+        dates = server._resolve_week_dates(['Ngày 30/12', 'Ngày 31/12', 'Ngày 01/01', 'Hôm nay'], ref_date=datetime.date(2027, 1, 2))
+        self.assertEqual(dates, ['30/12/2026', '31/12/2026', '01/01/2027', '02/01/2027'])
 
     def test_parse_results_rejects_mismatched_total(self):
         bad = sample_html().replace('Tổng 3 số: 12', 'Tổng 3 số: 13')

@@ -1,6 +1,21 @@
-# Bingo18 LAB 12.2
+# Bingo18 LAB 13.0
 
-Ứng dụng web tiếng Việt để lưu lịch sử Bingo18, kiểm định tính ngẫu nhiên của mẫu đã ghi nhận và phân tích kết quả xổ số miền Trung (XSMT) theo đài.
+Ứng dụng web tiếng Việt để lưu lịch sử Bingo18, mô hình hóa toàn diện xác suất – kỳ vọng – rủi ro của 5 cách chơi Bingo18, kiểm định tính ngẫu nhiên chuyên sâu và phân tích kết quả xổ số miền Trung (XSMT).
+
+## Điểm mới ở phiên bản 13.0
+
+- **Thuật toán xác suất, EV/RTP và Quy hoạch động tích chập rủi ro (`bingo_math.js`).**
+  - Liệt kê chính xác toàn bộ 5 cách chơi chính thức của Vietlott Bingo18 (Chọn 1 số, 2 số trùng nhau, 3 số trùng nhau cụ thể/bất kỳ, 16 cửa Cộng tổng, Lớn/Hòa/Nhỏ) với xác suất tuyệt đối trên 216 bộ, kỳ vọng thu về (EV), tỷ lệ hoàn trả (RTP 50,00%–56,94%), biên nhà cái và độ lệch chuẩn $\sigma$.
+  - **Máy tính phân phối Lãi–Lỗ chính xác sau $N$ vé (1–500 vé)** bằng Quy hoạch động tích chập rời rạc / Nhị thức không gian log: tính chính xác xác suất có lãi ròng, hòa vốn, mất trắng và các phân vị 10% / 50% / 90%.
+  - **Phân tích Gan Hình học & Bayes hậu nghiệm** cho mọi cửa đặt: ước lượng hậu nghiệm Beta–Binomial làm mượt về $p_0$, Z-score, độ hiếm chuỗi gan $P(\text{gan} \ge g) = (1-p_0)^g$ (nhắc tính vô nhớ) và RTP mẫu vs lý thuyết.
+- **Kiểm định thống kê chuyên sâu (`stats.js`).**
+  - Tự động phát hiện mẫu đã sắp xếp tăng dần ($n_1 \le n_2 \le n_3$ như trên trang Vietlott mới) để kiểm định 3 bóng theo **thống kê thứ tự chính xác** $X_{(1)}, X_{(2)}, X_{(3)}$ thay vì $1/6$, tránh báo lệch giả.
+  - Bổ sung kiểm định cấu trúc **3 khác nhau / Đôi / Tam hoa** (`120:90:6`), **Ma trận chuyển trạng thái Markov 3×3** ($\chi^2$ độc lập & G-test), **Tự tương quan bậc 1–10 & Ljung–Box $Q(10)$**, **Shannon Entropy & Thông tin tương hỗ** $I(G_t; G_{t-1})$.
+  - Mở rộng **Backtest walk-forward** với chiến lược Markov bậc 1 và cột **RTP Cộng tổng thực tế vs lý thuyết**.
+- **Chuyển sang hệ thống nguồn Vietlott mới (`server.py`, `lab10.js`).**
+  - URL cũ `thong-ke-so-trung` của Vietlott đã ngừng hoạt động (404). Máy chủ chuyển sang gọi trực tiếp API JSON thời gian thực `/api/lottery/results/bingo18` (~2 KB, giữ thứ tự quay gốc + mã kỳ tiếp theo) kết hợp bảng thống kê tuần `/vi/san-pham/bingo-18/thong-ke.html` (~1.113 kỳ liên tiếp 7 ngày) và `/vi/san-pham/bingo-18/ket-qua.html`, tự dự phòng Minh Ngọc khi bị chặn.
+  - So sánh trùng kỳ theo **multiset** (tập 3 số không xét thứ tự) để không báo mâu thuẫn giả khi kết hợp nguồn sắp tăng dần và nguồn giữ thứ tự quay gốc.
+- **Service Worker & API.** Nâng bộ đệm lên `bingo18-shell-13.0` (thêm `/bingo_math.js`), `/api/storage` trả `"version": "13.0"`.
 
 ## Điểm mới ở phiên bản 12.2
 
@@ -42,7 +57,7 @@ Khi chưa có `DATABASE_URL`, máy chủ vẫn hoạt động bình thường v�
 - `GET /api/results`: kết quả Bingo18 mới nhất, trạng thái nguồn và thông tin `storage`.
 - `GET /api/history?before=<id>&limit=<n>`: phân trang kho lịch sử Bingo18 trên máy chủ (mới → cũ, tối đa 1.000 dòng/trang).
 - `GET /api/xsmt`: kết quả XSMT theo đài (tối đa 7 trang/thứ, giới hạn 1 giờ/lần).
-- `GET /api/storage`: trạng thái backend lưu trữ hiện tại và phiên bản `12.2`.
+- `GET /api/storage`: trạng thái backend lưu trữ hiện tại và phiên bản `13.0`.
 - `POST /api/checkpoint`: khóa một gợi ý cho kỳ đang chờ kế tiếp (yêu cầu cùng `Origin`/`Host`).
 - `POST /api/receipts`: lấy lại danh sách gợi ý đã khóa gắn với `client_id` (yêu cầu cùng `Origin`/`Host`).
 
@@ -59,7 +74,7 @@ Khi chưa có `DATABASE_URL`, máy chủ vẫn hoạt động bình thường v�
 ## Dùng trên iPhone và cập nhật giao diện
 
 1. Mở URL **HTTPS** bằng **Safari** → **Chia sẻ → Thêm vào Màn hình chính → Thêm**.
-2. Khi có phiên bản mới, service worker `bingo18-shell-12.2` tải bản mới và nút **Cập nhật ứng dụng** sẽ hiện trong mục **Hướng dẫn**. Các phản hồi `/api/*` và `/healthz` luôn đi qua mạng.
+2. Khi có phiên bản mới, service worker `bingo18-shell-13.0` tải bản mới và nút **Cập nhật ứng dụng** sẽ hiện trong mục **Hướng dẫn**. Các phản hồi `/api/*` và `/healthz` luôn đi qua mạng.
 
 ## Chạy cục bộ và kiểm thử
 

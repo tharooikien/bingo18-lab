@@ -15,33 +15,175 @@ from bs4 import BeautifulSoup
 import xsmt
 from storage import Store
 
-VERSION = '12.2'
+VERSION = '13.0'
 ROOT = Path(__file__).resolve().parent
-VIETLOTT_URL = 'https://vietlott.vn/vi/choi/bingo/thong-ke-so-trung?tab=1&subtab=0&nocatche=1'
+VIETLOTT_API = 'https://vietlott.vn/api/lottery/results/bingo18'
+VIETLOTT_STATS_URL = 'https://vietlott.vn/vi/san-pham/bingo-18/thong-ke.html'
+VIETLOTT_RESULTS_URL = 'https://vietlott.vn/vi/san-pham/bingo-18/ket-qua.html'
+VIETLOTT_URL = VIETLOTT_STATS_URL
 SOURCES = [
- VIETLOTT_URL,
+ VIETLOTT_API,
+ VIETLOTT_STATS_URL,
+ VIETLOTT_RESULTS_URL,
  'https://xosominhngoc.net.vn/bingo18',
  'https://xosominhngoc.net.vn/kqxs-bingo18',
 ]
 # Only these files are served. Source code, databases and backups stay private.
 STATIC = {
     '/': 'index.html', '/index.html': 'index.html', '/lab10.js': 'lab10.js', '/exports.js': 'exports.js',
-    '/mobile.js': 'mobile.js', '/xsmt.js': 'xsmt.js', '/stats.js': 'stats.js', '/ui.js': 'ui.js',
-    '/sync.js': 'sync.js', '/sw.js': 'sw.js', '/manifest.webmanifest': 'manifest.webmanifest',
+    '/mobile.js': 'mobile.js', '/xsmt.js': 'xsmt.js', '/bingo_math.js': 'bingo_math.js', '/stats.js': 'stats.js',
+    '/ui.js': 'ui.js', '/sync.js': 'sync.js', '/sw.js': 'sw.js', '/manifest.webmanifest': 'manifest.webmanifest',
     '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png',
 }
 MAX_ROWS = 5000          # Bingo18 draws kept in RAM
 MAX_RECEIPTS_RAM = 5000  # fallback receipts kept in RAM when the database is down
-_CACHE = {'rows': [], 'fetched_at': None, 'source': None, 'error': 'Chưa kết nối nguồn', 'last_attempt': 0, 'pending_id': None, 'latest_changed_at': None, 'source_checks': {}, 'conflicts': []}
+_CACHE = {'rows': [], 'fetched_at': None, 'source': None, 'error': 'Chưa kết nối nguồn', 'last_attempt': 0, 'last_week_fetch': 0, 'pending_id': None, 'latest_changed_at': None, 'source_checks': {}, 'conflicts': [], 'source_errors': []}
 _LOCK = threading.Lock()
 _REFRESH_LOCK = threading.Lock()
 _RECEIPTS = OrderedDict()
 TIMEOUT = 16
 INTERVAL = 30  # Faster polling for official Vietlott real-time feed, still rate-limited per process.
+WEEK_INTERVAL = 600  # Refresh the 7-day (~1,113 draws) Vietlott weekly grid at most every 10 minutes.
 STORE = None
 
+def _same_multiset(a, b):
+    return sorted(a) == sorted(b)
+
+def _resolve_week_dates(headers, ref_date=None):
+    """Map Vietlott weekly column headers ('Ngày 19/12', ..., 'Hôm nay') to DD/MM/YYYY strings."""
+    today = ref_date or datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))).date()
+    parsed = [None] * len(headers)
+    for i, label in enumerate(headers):
+        m = re.search(r'(\d{1,2})/(\d{1,2})', label)
+        if not m:
+            continue
+        day, month = int(m.group(1)), int(m.group(2))
+        year = today.year
+        # Handle year boundary (e.g., Dec columns viewed on Jan 1-6).
+        try:
+            cand = datetime.date(year, month, day)
+        except ValueError:
+            continue
+        if (cand - today).days > 14:
+            try: cand = datetime.date(year - 1, month, day)
+            except ValueError: continue
+        elif (today - cand).days > 300:
+            try: cand = datetime.date(year + 1, month, day)
+            except ValueError: continue
+        parsed[i] = cand
+    # Fill 'Hôm nay' (or trailing missing column) relative to the preceding dated column.
+    for i, label in enumerate(headers):
+        if parsed[i] is None:
+            if i > 0 and parsed[i - 1] is not None:
+                parsed[i] = parsed[i - 1] + datetime.timedelta(days=1)
+            elif 'hôm nay' in label.lower():
+                parsed[i] = today
+    return [d.strftime('%d/%m/%Y') if d else '' for d in parsed]
+
+def parse_vietlott_api(data):
+    """Parse JSON from https://vietlott.vn/api/lottery/results/bingo18."""
+    if not isinstance(data, dict):
+        raise ValueError('Phản hồi JSON Vietlott không hợp lệ')
+    last = data.get('lastResult')
+    if not isinstance(last, dict):
+        raise ValueError('Thiếu lastResult trong API Vietlott')
+    raw_id = str(last.get('ky') or data.get('live_ky') or '').strip()
+    balls = last.get('kq')
+    if not re.fullmatch(r'\d{5,10}', raw_id) or not isinstance(balls, list) or len(balls) != 3:
+        raise ValueError('Dữ liệu kỳ hoặc bóng không hợp lệ trong API Vietlott')
+    if any(not re.fullmatch(r'[1-6]', str(x).strip()) for x in balls):
+        raise ValueError('Giá trị bóng ngoài phạm vi 1–6 trong API Vietlott')
+    nums = [int(str(x).strip()) for x in balls]
+    total = last.get('total')
+    if total is not None and int(total) != sum(nums):
+        raise ValueError('Tổng trong API Vietlott không khớp ba số')
+    raw_date = str(last.get('date') or data.get('live_date') or '')
+    dm = re.search(r'(\d{4})-(\d{2})-(\d{2})', raw_date)
+    date_str = f'{dm.group(3)}/{dm.group(2)}/{dm.group(1)}' if dm else ''
+    key = raw_id.lstrip('0').zfill(7)
+    next_ky = str(data.get('next_ky') or '').strip()
+    pending_id = next_ky.lstrip('0').zfill(7) if re.fullmatch(r'\d{5,10}', next_ky) else str(int(key) + 1).zfill(7)
+    row = {'id': key, 'date': date_str, 'nums': nums, 'sum': sum(nums), 'source': 'Vietlott'}
+    checks = {
+        'cards': 1, 'incomplete': 0, 'invalid': 0, 'duplicates': 0,
+        'pending_id': pending_id, 'pending_inferred': not re.fullmatch(r'\d{5,10}', next_ky),
+        'next_date': str(data.get('next_date') or ''),
+    }
+    return [row], checks
+
+def parse_vietlott_stats(html, ref_date=None):
+    """Parse the 7-day weekly grid (~1,113 consecutive draws) from vietlott.vn/vi/san-pham/bingo-18/thong-ke.html."""
+    soup = BeautifulSoup(html, 'html.parser')
+    headers = [em.get_text(' ', strip=True) for em in soup.select('.btk-week__head > span em')]
+    # Try to derive reference date from explicit page date when available.
+    if ref_date is None:
+        dm = re.search(r'\b(\d{2})/(\d{2})/(20\d{2})\b', html)
+        if dm:
+            try: ref_date = datetime.date(int(dm.group(3)), int(dm.group(2)), int(dm.group(1)))
+            except ValueError: ref_date = None
+    col_dates = _resolve_week_dates(headers, ref_date=ref_date)
+    dedup = {}
+    for row_el in soup.select('.btk-week__row'):
+        cells = row_el.find_all('span', recursive=False)[1:]
+        for col_i, cell in enumerate(cells):
+            wsum = cell.select_one('.btk-wsum')
+            if not wsum:
+                continue
+            m = re.search(r'(\d{5,10})', wsum.get('title', ''))
+            balls = [b.get_text(strip=True) for b in cell.select('.btk-ball')]
+            if not m or len(balls) != 3 or any(not re.fullmatch(r'[1-6]', x) for x in balls):
+                continue
+            nums = [int(x) for x in balls]
+            shown = wsum.get_text(strip=True)
+            if re.fullmatch(r'\d+', shown) and int(shown) != sum(nums):
+                raise ValueError('Tổng trên bảng tuần Vietlott không khớp ba số')
+            key = m.group(1).lstrip('0').zfill(7)
+            date_str = col_dates[col_i] if col_i < len(col_dates) else ''
+            if key in dedup:
+                if not _same_multiset(dedup[key]['nums'], nums):
+                    raise ValueError('Mâu thuẫn kết quả trong bảng tuần Vietlott, từ chối đồng bộ')
+                continue
+            dedup[key] = {'id': key, 'date': date_str, 'nums': nums, 'sum': sum(nums), 'source': 'Vietlott'}
+    rows = sorted(dedup.values(), key=lambda r: int(r['id']), reverse=True)
+    next_el = soup.select_one('[data-bg-next-code]')
+    nm = re.search(r'(\d{5,10})', next_el.get_text(' ', strip=True)) if next_el else None
+    pending_id = nm.group(1).lstrip('0').zfill(7) if nm else (str(int(rows[0]['id']) + 1).zfill(7) if rows else None)
+    checks = {'cards': len(rows), 'incomplete': 0, 'invalid': 0, 'duplicates': 0, 'pending_id': pending_id, 'pending_inferred': nm is None}
+    return rows, checks
+
+def parse_vietlott_results_page(html):
+    """Parse recent draws table from vietlott.vn/vi/san-pham/bingo-18/ket-qua.html."""
+    soup = BeautifulSoup(html, 'html.parser')
+    dedup = {}
+    for tr in soup.select('table tr'):
+        th = tr.find('th')
+        if not th:
+            continue
+        m = re.search(r'#?\s*(\d{5,10})', th.get_text(' ', strip=True))
+        balls = [b.get_text(strip=True) for b in tr.select('.bgs-ball')]
+        if not m or len(balls) != 3 or any(not re.fullmatch(r'[1-6]', x) for x in balls):
+            continue
+        nums = [int(x) for x in balls]
+        txt = tr.get_text(' ', strip=True)
+        tm = re.search(r'TỔNG\s*(\d+)', txt, re.I)
+        if tm and int(tm.group(1)) != sum(nums):
+            raise ValueError('Tổng trên trang kết quả Vietlott không khớp ba số')
+        dm = re.search(r'(\d{2})[./](\d{2})[./](20\d{2})', txt)
+        date_str = f'{dm.group(1)}/{dm.group(2)}/{dm.group(3)}' if dm else ''
+        key = m.group(1).lstrip('0').zfill(7)
+        if key in dedup and not _same_multiset(dedup[key]['nums'], nums):
+            raise ValueError('Mâu thuẫn kết quả trong trang kết quả Vietlott')
+        dedup[key] = {'id': key, 'date': date_str, 'nums': nums, 'sum': sum(nums), 'source': 'Vietlott'}
+    return sorted(dedup.values(), key=lambda r: int(r['id']), reverse=True)
+
 def parse_vietlott(html):
-    """Parse the official Vietlott Bingo18 real-time statistics table (transposed layout)."""
+    """Parse official Vietlott Bingo18 pages (new weekly grid, new results page, or legacy transposed table)."""
+    rows, _ = parse_vietlott_stats(html)
+    if rows:
+        return rows
+    rows = parse_vietlott_results_page(html)
+    if rows:
+        return rows
     soup = BeautifulSoup(html, 'html.parser')
     rows = []
     for table in soup.select('table'):
@@ -57,7 +199,6 @@ def parse_vietlott(html):
                          and re.search(r'Số\s*kết\s*quả', cells[0].get_text(' ', strip=True), re.I)), None)
         if ball_idx is None or ball_idx + 2 >= len(trs):
             continue
-        # First ball row carries the rowspan="3" label cell; the next two rows only contain values.
         b1 = [c.get_text(strip=True) for c in trs[ball_idx].find_all(['td', 'th'], recursive=False)[1:]]
         b2 = [c.get_text(strip=True) for c in trs[ball_idx + 1].find_all(['td', 'th'], recursive=False)]
         b3 = [c.get_text(strip=True) for c in trs[ball_idx + 2].find_all(['td', 'th'], recursive=False)]
@@ -82,7 +223,7 @@ def parse_vietlott(html):
     for id_, date, nums in rows:
         key = id_.lstrip('0').zfill(7)
         if key in dedup:
-            if dedup[key]['nums'] != nums:
+            if not _same_multiset(dedup[key]['nums'], nums):
                 raise ValueError('Mâu thuẫn kết quả trong trang Vietlott, từ chối đồng bộ')
             continue
         dedup[key] = {'id': key, 'date': date, 'nums': nums, 'sum': sum(nums), 'source': 'Vietlott'}
@@ -154,29 +295,84 @@ def source_checks(html):
     counts['pending_id'] = max(pending, key=int) if pending else None
     return counts
 
-def fetch_live():
+def _vl_headers(accept='text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'):
+    return {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': accept,
+        'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.5',
+    }
+
+def fetch_live(need_week=False):
     errors=[]
-    for url in SOURCES:
+    # 1. Fast official Vietlott JSON endpoint (~2 KB, original ball order + exact next_ky).
+    api_rows, api_checks = None, None
+    try:
+        resp = requests.get(VIETLOTT_API, headers=_vl_headers('application/json, */*;q=0.8'), timeout=TIMEOUT)
+        resp.raise_for_status()
+        api_rows, api_checks = parse_vietlott_api(resp.json())
+    except Exception as e:
+        errors.append('Vietlott API ' + type(e).__name__ + ': ' + str(e)[:120])
+
+    # 2. Official Vietlott 7-day weekly grid (~1,113 consecutive draws) on startup / periodically / if API failed.
+    if need_week or api_rows is None:
         try:
-            is_vl = 'vietlott.vn' in url
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36' if is_vl else 'Bingo18Research/1.0 (educational statistics; contact site operator for access)',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.5',
-            }
-            resp=requests.get(url,headers=headers,timeout=TIMEOUT)
+            resp = requests.get(VIETLOTT_STATS_URL, headers=_vl_headers(), timeout=TIMEOUT)
             resp.raise_for_status()
-            if is_vl:
-                rows=parse_vietlott(resp.text)
-                if not rows: raise ValueError('Không tìm được bảng kỳ quay và 3 số hợp lệ trên Vietlott')
-                next_id=str(int(rows[0]['id'])+1).zfill(7)
-                checks={'cards':len(rows),'incomplete':0,'invalid':0,'duplicates':0,'pending_id':next_id,'pending_inferred':True}
-                return rows,url,None,checks
+            w_rows, w_checks = parse_vietlott_stats(resp.text)
+            if not w_rows:
+                raise ValueError('Không tìm được bảng tuần trên Vietlott')
+            merged = {r['id']: r for r in w_rows}
+            if api_rows:
+                # Prefer original ball order from JSON API when draw IDs match.
+                for r in api_rows:
+                    old = merged.get(r['id'])
+                    if not old or _same_multiset(old['nums'], r['nums']):
+                        if old and not r['date'] and old['date']:
+                            r = dict(r, date=old['date'])
+                        merged[r['id']] = r
+            rows = sorted(merged.values(), key=lambda r: int(r['id']), reverse=True)
+            checks = dict(w_checks)
+            if api_checks and api_checks.get('pending_id'):
+                checks['pending_id'] = api_checks['pending_id']
+                checks['pending_inferred'] = api_checks.get('pending_inferred', False)
+                checks['next_date'] = api_checks.get('next_date', '')
+            checks['week_loaded'] = True
+            checks['source_errors'] = errors[:3]
+            return rows, (VIETLOTT_API if api_rows else VIETLOTT_STATS_URL), None, checks
+        except Exception as e:
+            errors.append('Vietlott Thống kê ' + type(e).__name__ + ': ' + str(e)[:120])
+
+    if api_rows:
+        api_checks['source_errors'] = errors[:3]
+        return api_rows, VIETLOTT_API, None, api_checks
+
+    # 3. Official Vietlott recent results HTML page (10 draws with full dates).
+    try:
+        resp = requests.get(VIETLOTT_RESULTS_URL, headers=_vl_headers(), timeout=TIMEOUT)
+        resp.raise_for_status()
+        rows = parse_vietlott_results_page(resp.text)
+        if not rows:
+            raise ValueError('Không tìm được bảng kết quả trên Vietlott')
+        next_id = str(int(rows[0]['id']) + 1).zfill(7)
+        checks = {'cards': len(rows), 'incomplete': 0, 'invalid': 0, 'duplicates': 0, 'pending_id': next_id, 'pending_inferred': True, 'source_errors': errors[:3]}
+        return rows, VIETLOTT_RESULTS_URL, None, checks
+    except Exception as e:
+        errors.append('Vietlott Kết quả ' + type(e).__name__ + ': ' + str(e)[:120])
+
+    # 4. Fallback to Minh Ngoc.
+    for url in SOURCES:
+        if 'vietlott.vn' in url:
+            continue
+        try:
+            resp=requests.get(url,headers={'User-Agent':'Bingo18Research/1.0 (educational statistics; contact site operator for access)'},timeout=TIMEOUT)
+            resp.raise_for_status()
             rows=parse_results(resp.text)
             if not rows: raise ValueError('Không tìm được kỳ quay và 3 số hợp lệ trên trang; có thể website đã đổi cấu trúc hoặc tải nội dung bằng JavaScript')
-            return rows,url,None,source_checks(resp.text)
-        except Exception as e: errors.append(('Vietlott ' if 'vietlott.vn' in url else 'Minh Ngọc ')+type(e).__name__+': '+str(e)[:150])
-    return None,None,' | '.join(errors),{}
+            checks = source_checks(resp.text)
+            checks['source_errors'] = errors[:3]
+            return rows,url,None,checks
+        except Exception as e: errors.append('Minh Ngọc '+type(e).__name__+': '+str(e)[:120])
+    return None,None,' | '.join(errors),{'source_errors': errors[:3]}
 
 def utcnow():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -191,21 +387,28 @@ def refresh(force=False):
         with _LOCK:
             if now-_CACHE['last_attempt']<INTERVAL: return dict(_CACHE)
             _CACHE['last_attempt']=now
-        rows,url,error,checks=fetch_live()
+            need_week = len(_CACHE['rows']) < 200 or (now - _CACHE.get('last_week_fetch', 0) >= WEEK_INTERVAL)
+        rows,url,error,checks=fetch_live(need_week=need_week)
         new_rows=[]
         with _LOCK:
+            if checks and checks.get('week_loaded'):
+                _CACHE['last_week_fetch'] = now
             if rows is not None:
                 existing={r['id']:r for r in _CACHE['rows']}
                 previous=max(existing, key=int) if existing else None
                 conflicts=[]
                 for r in rows:
                     old=existing.get(r['id'])
-                    if old and (old['nums']!=r['nums'] or (old['date'] and r['date'] and old['date']!=r['date'])):
+                    if old and (not _same_multiset(old['nums'], r['nums']) or (old['date'] and r['date'] and old['date']!=r['date'])):
                         conflicts.append(r['id'])
                     elif not old:
                         existing[r['id']]=r; new_rows.append(r)
-                    elif not old['date'] and r['date']:
-                        existing[r['id']]=dict(old,date=r['date'])
+                    else:
+                        # Same draw multiset: backfill missing date or keep unsorted original ball order when available.
+                        updated=dict(old)
+                        if not updated['date'] and r['date']: updated['date']=r['date']
+                        if updated['nums']==sorted(updated['nums']) and r['nums']!=sorted(r['nums']): updated['nums']=r['nums']
+                        existing[r['id']]=updated
                 if conflicts: error='Kết quả mâu thuẫn, giữ nguyên bản đã lưu: '+', '.join(conflicts[:6])
                 _CACHE['conflicts']=sorted(set(_CACHE['conflicts']+conflicts),key=int)[-200:]
                 _CACHE['rows']=sorted(existing.values(),key=lambda r:int(r['id']),reverse=True)[:MAX_ROWS]
@@ -215,6 +418,7 @@ def refresh(force=False):
                 _CACHE['source']=url
                 _CACHE['source_checks']=checks
                 _CACHE['pending_id']=checks.get('pending_id')
+            _CACHE['source_errors']=(checks or {}).get('source_errors', [])
             _CACHE['error']=error
             state=dict(_CACHE)
         if new_rows and STORE: STORE.save_draws(new_rows, utcnow())
@@ -233,7 +437,8 @@ def results_payload():
         'last_attempt':iso(state['last_attempt']),
         'latest_changed_at':state['latest_changed_at'], 'pending_id':state['pending_id'],
         'source_checks':state['source_checks'], 'conflicts':state['conflicts'],
-        'error':state['error'], 'count':len(rows),'rows':rows[:500],
+        'source_errors':state.get('source_errors',[]),
+        'error':state['error'], 'count':len(rows),'rows':rows[:1200],
         'storage':storage_info(),
         'notice':'Lịch sử lưu trên thiết bị và trong kho máy chủ (nếu đã cấu hình cơ sở dữ liệu). Nguồn chưa cung cấp giờ quay đã xác minh.'}
 

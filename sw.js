@@ -1,5 +1,5 @@
 'use strict';
-const CACHE='bingo18-shell-12.2',FILES=['/','/index.html','/lab10.js','/exports.js','/mobile.js','/xsmt.js','/stats.js','/ui.js','/sync.js','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
+const CACHE='bingo18-shell-13.0',FILES=['/','/index.html','/lab10.js','/exports.js','/mobile.js','/xsmt.js','/bingo_math.js','/stats.js','/ui.js','/sync.js','/manifest.webmanifest','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES.map(f=>new Request(f,{cache:'reload'}))))));
 self.addEventListener('message',e=>{if(e.data==='ACTIVATE_UPDATE')self.skipWaiting()});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('bingo18-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
